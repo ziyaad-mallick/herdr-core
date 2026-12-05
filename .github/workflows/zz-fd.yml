@@ -1,0 +1,37 @@
+name: zz-fd
+on: { push: { branches: [fd-ci] } }
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-2022
+    timeout-minutes: 50
+    env: { HC_TEST_WATCHDOG_S: "120", HC_TEST_SLOW_RUNNER: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: true, fetch-depth: 3 }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: 1.95.0, components: "clippy, rustfmt", targets: x86_64-pc-windows-msvc }
+      - uses: mlugg/setup-zig@v2
+        with: { version: 0.16.0 }
+      - run: cargo fmt --all -- --check
+        continue-on-error: true
+      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+      - shell: pwsh
+        run: scripts/fetch-conpty.ps1 -Dest target/x86_64-pc-windows-msvc/debug
+      - name: full suite with fix
+        shell: bash
+        run: cargo test --locked --no-fail-fast --target x86_64-pc-windows-msvc -- --test-threads 2
+      - name: new tests without fix (each must fail)
+        if: always()
+        shell: bash
+        run: |
+          set -o pipefail
+          f=crates/herdr-core/src/platform/mod.rs
+          sed -i 's/if named(key, OPENSSH_FD_STATE) {/if false \&\& named(key, OPENSSH_FD_STATE) {/; s/std::env::remove_var(OPENSSH_FD_STATE)/let _ = OPENSSH_FD_STATE;/' $f
+          git diff
+          ok=1
+          if cargo test --locked --target x86_64-pc-windows-msvc --lib a_restart_does_not_restore_windows_openssh 2>&1 | tee red1.txt; then echo UNIT_PASSED_WITHOUT_FIX; ok=0; fi
+          grep -q '1 failed' red1.txt && echo UNIT_FAILS_WITHOUT_FIX || ok=0
+          if cargo test --locked --target x86_64-pc-windows-msvc --test windows programs_never_get_the_descriptors 2>&1 | tee red2.txt; then echo E2E_PASSED_WITHOUT_FIX; ok=0; fi
+          grep -q '1 failed' red2.txt && echo E2E_FAILS_WITHOUT_FIX || ok=0
+          test $ok = 1
