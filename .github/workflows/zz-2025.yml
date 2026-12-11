@@ -1,0 +1,34 @@
+name: zz-2025
+on: { push: { branches: [speed-ci7] } }
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env: { HC_TEST_WATCHDOG_S: "120", HC_TEST_SLOW_RUNNER: "1" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: true, fetch-depth: 4 }
+      - uses: dtolnay/rust-toolchain@master
+        with: { toolchain: 1.95.0, targets: x86_64-pc-windows-msvc }
+      - uses: mlugg/setup-zig@v2
+        with: { version: 0.16.0 }
+      - name: let zig's clang build against the newer MSVC STL (CI only)
+        shell: bash
+        run: |
+          grep -rln -e '-D_USE_STD_VECTOR_ALGORITHMS=0' -e '-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled' vendor/ghostty --include=*.zig | tee flagged.txt
+          xargs -a flagged.txt sed -i -e 's/"-D_USE_STD_VECTOR_ALGORITHMS=0"/"-D_USE_STD_VECTOR_ALGORITHMS=0", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"/' -e 's/"-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",/"-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",/'
+          grep -rn "ALLOW_COMPILER" vendor/ghostty --include=*.zig | head
+      - shell: pwsh
+        run: (Get-CimInstance Win32_OperatingSystem | Select Caption,Version | Format-List | Out-String); scripts/fetch-conpty.ps1 -Dest target/x86_64-pc-windows-msvc/debug
+      - name: test with fix
+        shell: bash
+        run: cargo test --locked --target x86_64-pc-windows-msvc --test windows nothing_hc_runs_is_power_throttled -- --nocapture
+      - name: test without fix
+        if: always()
+        shell: bash
+        run: |
+          git checkout aa37143 -- crates/herdr-core/src crates/herdr-core/Cargo.toml
+          git status --short
+          cargo test --locked --target x86_64-pc-windows-msvc --test windows nothing_hc_runs_is_power_throttled -- --nocapture 2>&1 | tee red.txt || true
+          grep -q 'test result: FAILED. 0 passed; 1 failed' red.txt && echo FAILS_WITHOUT_FIX || echo DOES_NOT_FAIL_WITHOUT_FIX
